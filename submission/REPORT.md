@@ -39,7 +39,19 @@ Cả hai lượt khớp trong ngưỡng 2%. Công thức dùng 36 layer, 8 KV he
 
 ## 2 · Thứ tự prompt
 
-[điền: TTFT trung vị của A, B (reuse 0), B (reuse 256) và cache_n. Trước khi đo bạn dự đoán gì? Kết quả có khác dự đoán không, vì sao?]
+**Dự đoán trước khi đo (08/12/2026).** A sẽ lấy lại gần 3.000 token nhờ đặt luật và định nghĩa 18 công cụ ở đầu, nên TTFT trung vị sẽ thấp hơn B ít nhất 10 lần. Cả hai biến thể B sẽ phải tính lại gần như toàn bộ prompt vì thời gian đổi ở đầu mỗi lượt. Dự đoán `--cache-reuse 256` giữ `cache_n` của B gần mức `reuse 0`, theo cơ chế mô tả trong README.
+
+**Thiết lập.** Qwen3-8B-Q4_K_M trên llama.cpp b12977 bản Vulkan cho Windows x64. Chọn NVIDIA RTX A1000 6 GB (`LLAMA_ARG_DEVICE=Vulkan1`) và đặt `LLAMA_ARG_FIT_TARGET=256` để server giữ khoảng trống VRAM khi tự phân bổ model. Cả ba biến thể dùng cùng danh sách câu hỏi và chuỗi thời gian, `-np 1`, `-c 8192`, `temperature=0`, `cache_prompt=true` và sinh tối đa 8 token/lượt. Mỗi biến thể có một lượt làm nóng trước 20 lượt đo. A đặt khối cố định ở đầu, giờ và câu hỏi ở cuối. B chuyển giờ lên trước khối cố định. Lần chạy thử CPU dừng ở B vì prefill lâu. Toàn bộ số CP2 lấy từ lần chạy lại trên Vulkan.
+
+| Bố cục | `--cache-reuse` | Lượt đo | TTFT trung vị (ms) | `cache_n` trung vị | `prompt_n` trung vị |
+|---|---:|---:|---:|---:|---:|
+| A, khối cố định ở đầu | 0 | 20 | 291 | 2.990 | 42 |
+| B, giờ ở đầu | 0 | 20 | 5.268 | 14 | 3.018 |
+| B, giờ ở đầu | 256 | 20 | 5.246 | 14 | 3.018 |
+
+Kết quả khớp dự đoán. TTFT trung vị của B với `reuse 0` cao gấp 18,1 lần A, tức người dùng chờ thêm gần 5 giây để thấy token đầu. Ở A, server tái sử dụng KV cho gần như toàn bộ phần luật và tool schema. Ở B, token giờ thay đổi ngay đầu prompt nên phần khớp chỉ còn khoảng 14 token. Theo cơ chế b12977 mô tả trong README, `--cache-reuse` có thể bỏ qua token cũ thừa trong cache khi prompt mới đã cắt bớt một đoạn. Token mới bị đổi ở đầu B vẫn chặn việc khớp, nên `reuse 256` giữ nguyên cả `cache_n` và `prompt_n` trung vị.
+
+Với Trợ lý Vận hành LogiX-VN, giữ luật và 18 tool schema ở đầu giúp các lượt hỏi về vận đơn hay tải trọng dùng lại cùng prefix dù giờ và nội dung câu hỏi thay đổi. Các số trên đo một slot đã làm nóng. Tải đồng thời và mục tiêu độ trễ sẽ được kiểm tra ở CP4. [Số đo từng lượt và cờ chạy](../results/prompt_order.json)
 
 ![TTFT theo lượt](../results/prompt_order.svg)
 
