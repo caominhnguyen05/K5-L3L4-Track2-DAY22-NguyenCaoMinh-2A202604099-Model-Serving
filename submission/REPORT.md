@@ -57,9 +57,20 @@ Với Trợ lý Vận hành LogiX-VN, giữ luật và 18 tool schema ở đầu
 
 ## 3 · Quant ladder và gate
 
-Ngưỡng (đã ghi trong `submission/gate.json` trước khi đo): [điền ba ngưỡng và một câu lý do]
+**Ngưỡng ghi trước khi đo (08/12/2026).** Mean KLD ≤ 0,05, tỷ lệ trùng token top-1 ≥ 90%, và điểm tiếng Việt giảm tối đa 5 điểm phần trăm so với bản tham chiếu. Hai ngưỡng đầu giới hạn mức lệch phân phối so với BF16. Với 30 câu, ngưỡng tiếng Việt cho phép đúng ít hơn bản tham chiếu tối đa một câu. [Ngưỡng và lý do](gate.json)
 
-[điền: bảng kích thước, tg t/s ± độ lệch, pp t/s, mean KLD, same-top %, điểm tiếng Việt, qua/trượt gate. Quant tăng tốc pha nào, không tăng tốc pha nào?]
+**Qwen3-8B.** Dùng llama.cpp b12977 bản Vulkan, NVIDIA RTX A1000 và cùng 18 layer offload cho hai bản. `llama-bench` lặp 5 lần cho mỗi phép đo. Cửa tiếng Việt dùng 30 câu LogiX và lấy Q8_0 làm mốc vì đây là file lớn nhất trong hai bản phục vụ.
+
+Tự tạo `models/Qwen3-8B-base.kld` từ GGUF BF16 của Unsloth đã đối chiếu SHA-256. Dùng `llama-perplexity` với `data/logix/kld_text.txt`, `-c 512 -b 512 -ub 512 --chunks 8 --device Vulkan1 --fit-target 384 --load-mode mmap`. File base có 619.931.604 byte và dùng chung cho hai bản quant. [Trọng số BF16 tham chiếu](https://huggingface.co/unsloth/Qwen3-8B-GGUF/blob/6f15e11/Qwen3-8B-BF16.gguf)
+
+| Bản 8B | GiB | Prefill pp512 (tok/s) | Decode tg128 (tok/s) | Mean KLD | Trùng top-1 | Tỉ lệ PPL | Tiếng Việt | Gate |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| Qwen3-8B-Q4_K_M | 4,68 | 473,12 ± 59,12 | 7,8 ± 0,14 | 0,012962 | 89,216% | 1,012785 | 24/30 | Trượt cửa phân phối |
+| Qwen3-8B-Q8_0 | 8,11 | 420,23 ± 5,17 | 4,4 ± 0,07 | 0,000948 | 93,725% | 1,002050 | 23/30 | Qua cả hai cửa |
+
+Q4_K_M giảm kích thước file khoảng 42% và tăng tốc decode khoảng 76% so với Q8_0 trong cấu hình offload đã đo. Prefill của Q4 có trung bình cao hơn khoảng 13%, với độ lệch chuẩn 59,12 tok/s. Năm lượt đo cho thấy chênh lệch rõ hơn ở decode.
+
+Q4_K_M đạt ngưỡng mean KLD và điểm tiếng Việt. Tỷ lệ trùng top-1 là 89,216%, thấp hơn ngưỡng 90% đúng 0,784 điểm phần trăm, nên trượt gate. Q8_0 qua cả hai cửa và là bản đủ điều kiện để đo tải ở CP4. Chênh một câu tiếng Việt trên bộ 30 câu có giá trị mô tả cho tập này. Cửa context dài là phần tùy chọn và chưa đo. [Số đo CP3](../results/quant.json)
 
 ![Quant ladder](../results/quant.svg)
 

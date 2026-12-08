@@ -1,6 +1,6 @@
 {
- "max_mean_kld": null,
- "min_same_top_pct": null,
- "max_vi_drop_pts": null,
- "why": ""
+ "max_mean_kld": 0.05,
+ "min_same_top_pct": 90,
+ "max_vi_drop_pts": 5,
+ "why": "Giới hạn độ lệch phân phối và yêu cầu giữ cùng token top-1 ở ít nhất 90% vị trí. Với 30 câu tiếng Việt, ngưỡng 5 điểm phần trăm cho phép ít hơn bản tham chiếu tối đa một câu đúng."
 }

@@ -46,8 +46,8 @@ def read_gate() -> dict:
     return g
 
 
-def bench(model: str, repeats: int) -> dict:
-    out = subprocess.run([find("llama-bench"), "-m", model, "-p", "512", "-n", "128", "-r", str(repeats), "-o", "json"],
+def bench(model: str, repeats: int, backend_args: list[str]) -> dict:
+    out = subprocess.run([find("llama-bench"), "-m", model, "-p", "512", "-n", "128", "-r", str(repeats), "-o", "json", *backend_args],
                          capture_output=True, text=True, timeout=1800)
     if out.returncode != 0:
         raise SystemExit(f"llama-bench lỗi:\n{out.stderr[-1500:]}")
@@ -61,8 +61,8 @@ def bench(model: str, repeats: int) -> dict:
 _NUM = r"([-\d.]+)"
 
 
-def kld(model: str, base: str, ctx: int, chunks: int, log: Path) -> dict:
-    cmd = [find("llama-perplexity"), "-m", model, "--kl-divergence-base", base, "--kl-divergence", "-c", str(ctx), "--chunks", str(chunks)]
+def kld(model: str, base: str, ctx: int, chunks: int, log: Path, backend_args: list[str]) -> dict:
+    cmd = [find("llama-perplexity"), "-m", model, "--kl-divergence-base", base, "--kl-divergence", "-c", str(ctx), "--chunks", str(chunks), *backend_args]
     out = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
     log.parent.mkdir(parents=True, exist_ok=True)
     log.write_text(out.stdout + out.stderr, encoding="utf-8")
@@ -72,25 +72,27 @@ def kld(model: str, base: str, ctx: int, chunks: int, log: Path) -> dict:
            "same_top_pct": grab(r"Same top p:\s*" + _NUM), "ppl_q": grab(r"Mean PPL\(Q\)\s*:\s*" + _NUM),
            "ppl_base": grab(r"Mean PPL\(base\)\s*:\s*" + _NUM), "ppl_ratio": grab(r"Mean PPL\(Q\)/PPL\(base\)\s*:\s*" + _NUM),
            "ctx": ctx, "chunks": chunks, "log": str(log.relative_to(ROOT))}
-    if res["mean_kld"] is None:
+    if out.returncode or any(res[key] is None for key in ("mean_kld", "same_top_pct", "ppl_ratio")):
         raise SystemExit(f"Không đọc được KLD. Xem {log} (base logits phải tính với cùng -c và cùng file văn bản).")
     return res
 
 
-def make_base(base_model: str, ctx: int, chunks: int, out: Path) -> str:
+def make_base(base_model: str, ctx: int, chunks: int, out: Path, backend_args: list[str]) -> str:
     print(f"… tính base logits từ {Path(base_model).name} ({chunks} chunk × {ctx} token)")
     subprocess.run([find("llama-perplexity"), "-m", base_model, "-f", str(DATA / "kld_text.txt"), "-c", str(ctx), "--chunks", str(chunks),
-                    "--kl-divergence-base", str(out)], capture_output=True, text=True, timeout=7200, check=True)
+                    "--kl-divergence-base", str(out), *backend_args], capture_output=True, text=True, timeout=7200, check=True)
     return str(out)
 
 
-def vi_score(model: str, port: int) -> dict:
+def vi_score(model: str, port: int, backend_args: list[str]) -> dict:
     tasks = load_jsonl("vi_tasks.jsonl")
     rows = []
-    with llama_server(model, port, 4096, 1, log=ROOT / "results" / "logs" / f"vi-{Path(model).stem}.log") as (url, _):
+    with llama_server(model, port, 4096, 1, backend_args, log=ROOT / "results" / "logs" / f"vi-{Path(model).stem}.log") as (url, _):
         for t in tasks:
             r = complete_sync(url, {"prompt": gate_prompt(t), "n_predict": 32, "temperature": 0, "seed": 0})
-            rows.append({"id": t["id"], "kind": t["kind"], "ok": bool(r.ok and gate_correct(t, r.text)), "answer": t["answer"],
+            if not r.ok:
+                raise SystemExit(f"Không đo được task {t['id']} với {Path(model).name}: {r.error}")
+            rows.append({"id": t["id"], "kind": t["kind"], "ok": gate_correct(t, r.text), "answer": t["answer"],
                          "output": r.text.strip()[:80], "error": r.error})
     n_ok = sum(x["ok"] for x in rows)
     return {"n": len(rows), "correct": n_ok, "score_pct": 100 * n_ok / len(rows), "items": rows}
@@ -105,25 +107,36 @@ def main():
     ap.add_argument("--chunks", type=int, default=8, help="cùng số chunk cho mọi quant (8 × 512 token ≈ 620 MB base logits với vocab Qwen3)")
     ap.add_argument("--repeats", type=int, default=5)
     ap.add_argument("--reference", help="model so điểm tiếng Việt (mặc định: file lớn nhất trong --models)")
+    ap.add_argument("--device", help="thiết bị dùng chung cho cả hai bản quant (ví dụ Vulkan1)")
+    ap.add_argument("--gpu-layers", type=int, help="số layer offload giống nhau cho mọi bản quant")
     ap.add_argument("--port", type=int, default=8792)
     a = ap.parse_args()
     gate = read_gate()
     if not (a.kld_base or a.base_model):
         raise SystemExit("Cần --kld-base (GV cấp) hoặc --base-model (tự tính).")
-    base = a.kld_base or make_base(a.base_model, a.ctx, a.chunks, ROOT / "results" / f"{Path(a.base_model).stem}.kld")
+    backend_args = []
+    if a.device:
+        backend_args.extend(["--device", a.device])
+    if a.gpu_layers is not None:
+        backend_args.extend(["--n-gpu-layers", str(a.gpu_layers)])
+    base = a.kld_base or make_base(a.base_model, a.ctx, a.chunks, ROOT / "results" / f"{Path(a.base_model).stem}.kld", backend_args)
 
     rows = []
     for m in a.models:
         name = Path(m).name
         print(f"… {name}: llama-bench ×{a.repeats}")
-        b = bench(m, a.repeats)
+        b = bench(m, a.repeats, backend_args)
         print(f"… {name}: KLD ({a.chunks} chunk)")
-        k = kld(m, base, a.ctx, a.chunks, ROOT / "results" / "logs" / f"kld-{Path(m).stem}.log")
+        k = kld(m, base, a.ctx, a.chunks, ROOT / "results" / "logs" / f"kld-{Path(m).stem}.log", backend_args)
         print(f"… {name}: 30 task tiếng Việt")
-        v = vi_score(m, a.port)
+        v = vi_score(m, a.port, backend_args)
         rows.append({"model": name, "size_gib": Path(m).stat().st_size / 2**30, **b, "kld": k, "vi": v})
 
-    ref = next((r for r in rows if a.reference and r["model"] == Path(a.reference).name), max(rows, key=lambda r: r["size_gib"]))
+    save_results(rows, gate, base, backend_args, a.reference)
+
+
+def save_results(rows: list[dict], gate: dict, base: str, backend_args: list[str], reference: str | None = None) -> None:
+    ref = next((r for r in rows if reference and r["model"] == Path(reference).name), max(rows, key=lambda r: r["size_gib"]))
     for r in rows:
         drop = ref["vi"]["score_pct"] - r["vi"]["score_pct"]
         doors = {
@@ -144,7 +157,8 @@ def main():
                   {"name": "điểm VN %", "vals": [r["vi"]["score_pct"] for r in rows]},
                   {"name": "same-top %", "vals": [r["kld"]["same_top_pct"] for r in rows]}],
                  title="Quant ladder: tốc độ decode, điểm tiếng Việt, tỉ lệ trùng token đầu", ylabel="")
-    save("quant.json", stamp(f"llama.cpp {version()}", gate_thresholds=gate, kld_base=Path(base).name, rows=rows))
+    save("quant.json", stamp(f"llama.cpp {version()}", gate_thresholds=gate, kld_base=Path(base).name,
+                             backend_args=backend_args, rows=rows))
 
 
 if __name__ == "__main__":
