@@ -7,14 +7,14 @@ Model CP1: Qwen3-8B · Ngày đo CP1: 08/12/2026
 
 ## Khuyến nghị
 
-[điền 2–3 câu: dùng engine nào, bản quant nào, mấy slot (-np); throughput hoặc goodput tại knee dưới SLO; bản đó qua gate hay không.]
+Giữ `Qwen3-8B-Q8_0` trên llama.cpp b12977 Vulkan làm ứng viên chất lượng vì đã qua gate CP3. Cả 1, 2 và 4 slot đều vượt TTFT p95 2 giây ngay ở mức tải thấp nhất đã thử (0,07 req/s). Trong dải tải đã đo, 4 slot có tốc độ hoàn thành cao nhất, **0,226 req/s** ở mức gửi 0,32 req/s, với **goodput 0 req/s**. Chưa có cấu hình đủ điều kiện serving theo SLO này.
 
 | | Giá trị | Lấy từ |
 |---|---|---|
-| Bản quant khuyến nghị | [điền tên file] | `results/quant.json` |
-| Số slot (-np) | [điền] | `results/sweep.json` |
-| Knee dưới SLO (req/s) | [điền] | `results/sweep.json` |
-| SLO đã ghi trước khi đo | TTFT p95 ≤ [điền] s · ITL ≤ [điền] ms | |
+| Bản quant khuyến nghị | Qwen3-8B-Q8_0 · ứng viên đã qua gate | `results/quant.json` |
+| Số slot (-np) | Chưa có mức đạt SLO trong các cấu hình đã đo | `results/sweep.json` |
+| Knee dưới SLO (req/s) | Chưa quan sát được trong dải tải đã thử | `results/sweep.json` |
+| SLO đã ghi trước khi đo | TTFT p95 ≤ 2 s · ITL trung bình mỗi request ≤ 100 ms | CP4 |
 
 ## 1 · KV calculator
 
@@ -76,10 +76,36 @@ Q4_K_M đạt ngưỡng mean KLD và điểm tiếng Việt. Tỷ lệ trùng to
 
 ## 4 · Knee
 
-[điền: p95 TTFT theo rate cho từng -np, knee của từng đường, đổi lại ITL thế nào khi thêm slot.]
+**SLO ghi trước khi đo (08/12/2026).** TTFT p95 ≤ 2 giây. Một request được tính vào goodput khi TTFT ≤ 2 giây và ITL trung bình ≤ 100 ms. Knee theo định nghĩa của starter dùng TTFT p95, số lỗi và độ ổn định hàng chờ. Tôi sẽ kiểm tra thêm ITL tại các điểm tải trước khi đưa ra khuyến nghị serving.
+
+**Thiết lập trước khi đo.** Qwen3-8B-Q8_0 trên llama.cpp b12977 Vulkan, NVIDIA RTX A1000, cố định offload 18 layer cho 1, 2 và 4 slot. Thử cùng các mức 0,07 / 0,12 / 0,20 / 0,32 request/s, 20 request/mức, lịch đến open-loop Poisson với seed 22, 32 token đầu ra (`ignore_eos`) và timeout 60 giây. Giữ prefix cố định của bố cục A từ CP2, làm nóng mọi slot, cấp 4.096 token context mỗi slot. Dự đoán thêm slot sẽ giảm chờ hàng ở lưu lượng vừa, còn ITL 100 ms có thể khó đạt với tốc độ decode đã thấy ở CP3.
+
+**Điều chỉnh sau lượt thử.** Kho bản sao prompt tùy chọn của llama-server mặc định giới hạn 8 GiB. Lượt thử 4 slot khiến máy chỉ còn khoảng 1,9 GiB RAM khả dụng và xuất hiện timeout ở tải nhẹ. Dừng lượt thử và chạy lại toàn bộ ba cấu hình với `--cache-ram 0`. Vẫn giữ `cache_prompt=true` và KV cache riêng cho từng slot, cùng lịch đến và SLO đã ghi.
+
+| Slot | Tải gửi (req/s) | TTFT p95 (s) | ITL p50 (ms) | Hoàn thành (req/s) | Goodput (req/s) | Timeout / 20 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 0,07 | 17,89 | 224 | 0,067 | 0 | 0 |
+| 1 | 0,12 | 24,91 | 211 | 0,106 | 0 | 0 |
+| 1 | 0,20 | 51,22 | 206 | 0,119 | 0 | 1 |
+| 1 | 0,32 | 46,49 | 224 | 0,073 | 0 | 11 |
+| 2 | 0,07 | 10,66 | 240 | 0,068 | 0 | 0 |
+| 2 | 0,12 | 12,69 | 252 | 0,114 | 0 | 0 |
+| 2 | 0,20 | 13,74 | 265 | 0,173 | 0 | 0 |
+| 2 | 0,32 | 34,44 | 260 | 0,191 | 0 | 0 |
+| 4 | 0,07 | 6,78 | 278 | 0,068 | 0 | 0 |
+| 4 | 0,12 | 6,12 | 371 | 0,114 | 0 | 0 |
+| 4 | 0,20 | 8,12 | 434 | 0,178 | 0 | 0 |
+| 4 | 0,32 | 14,99 | 402 | 0,226 | 0 | 0 |
+
+**Knee.** Cả ba đường đều chưa có knee trong dải 0,07–0,32 req/s vì mức thấp nhất đã vượt TTFT p95 2 giây. Mỗi lần đo gửi đủ 20 request theo lịch đã định. TTFT p95 chỉ lấy trên request hoàn thành. Tại 0,32 req/s, 1 slot có 11 timeout nên p95 46,49 giây chỉ mô tả 9 lượt hoàn thành.
+
+**Đổi giữa hàng chờ và tốc độ sinh token.** Ở 0,07 req/s, tăng từ 1 lên 4 slot giảm TTFT p95 từ 17,89 xuống 6,78 giây và tăng ITL p50 từ 224 lên 278 ms. Các request hoàn thành tái sử dụng trung vị 2.990 token cache ở mọi điểm. Trong 228 request hoàn thành, 46 lượt có TTFT ≤ 2 giây và ITL trung bình nhanh nhất vẫn là 189 ms. Vì vậy cả 12 mức đo đều có goodput bằng 0 theo ngưỡng đã đặt. Với LogiX-VN, prefix đã làm nóng và bản quant qua gate giúp giữ hai điều kiện của thí nghiệm. Khả năng phục vụ theo SLO vẫn phụ thuộc vào thời gian chờ và tốc độ stream khi các yêu cầu đến dồn. [Số đo từng request](../results/sweep.json)
 
 ![Knee](../results/sweep.svg)
 
 ## Giới hạn
 
-[điền: điều gì có thể làm số của bạn sai hoặc không áp dụng được ở nơi khác: máy đang chạy app khác, số lần lặp, model nhỏ hơn đề, tập văn bản KLD nhỏ, task tiếng Việt chỉ 30 câu…]
+- CP4 đo trên một laptop, với một seed và 20 request mỗi mức. Khi đủ 20 kết quả, p95 là giá trị lớn thứ hai nên chỉ vài request chậm cũng có thể đổi knee. Các cấu hình chạy nối tiếp, vì vậy nhiệt độ và tải nền có thể làm số dao động.
+- Workload CP4 dùng prefix đã làm nóng, câu hỏi LogiX tổng hợp và 32 token đầu ra. Phiên lạnh, câu trả lời dài hoặc chuỗi thao tác gọi tool thật có thể cho độ trễ và năng lực khác.
+- Log server ghi 32 token cho mỗi lượt hoàn thành. Client ghi 31 token có nội dung hiển thị ở hai lượt, nên throughput token ở hai điểm đó thấp hơn số đếm của server đúng một token trên cả điểm đo.
+- Gate CP3 dùng 8 chunk văn bản và 30 câu tiếng Việt. Kết quả phản ánh tập kiểm tra đó. Cửa context dài chưa đo.
